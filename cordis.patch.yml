@@ -1,0 +1,3 @@
+- insert:
+    - id: session-complete-delete
+      name: 'dsh-session-complete-delete'

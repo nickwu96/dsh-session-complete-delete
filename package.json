@@ -1,0 +1,57 @@
+{
+  "name": "dsh-session-complete-delete",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "彻底删除 DSH 会话：一次性清掉会话日志文件、投影缓存、搜索索引与工作区记录。A DSH plugin that permanently deletes a session: its log files, projection cache, search index rows and workspace entry.",
+  "author": {
+    "name": "Nick"
+  },
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "cordis",
+    "plugin",
+    "session",
+    "delete"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "INSTALL.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nickwu96/dsh-session-complete-delete.git"
+  },
+  "homepage": "https://github.com/nickwu96/dsh-session-complete-delete#readme",
+  "bugs": {
+    "url": "https://github.com/nickwu96/dsh-session-complete-delete/issues"
+  }
+}
