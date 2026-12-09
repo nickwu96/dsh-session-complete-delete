@@ -1,13 +1,17 @@
 {
   "name": "dsh-session-complete-delete",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "彻底删除 DSH 会话：一次性清掉会话日志文件、投影缓存、搜索索引与工作区记录。A DSH plugin that permanently deletes a session: its log files, projection cache, search index rows and workspace entry.",
   "author": {
-    "name": "Nick"
+    "name": "nickwu96",
+    "url": "https://github.com/nickwu96"
   },
   "license": "MIT",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -32,7 +36,8 @@
     "icon.svg",
     "README.md",
     "INSTALL.md",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "dsh": {
     "bundle": {
@@ -42,7 +47,9 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-layout"
       ]
     }
   },

@@ -1,0 +1,8 @@
+# Normalize line endings so the repository stays LF on every platform.
+* text=auto eol=lf
+
+# Binary files must never be converted.
+*.png binary
+*.jpg binary
+*.webp binary
+*.zstd binary

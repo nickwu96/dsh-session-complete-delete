@@ -38,7 +38,7 @@
  */
 
 import { readdir, rm, rmdir, stat } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
 
 /** Prefix of every route this bundle owns. */
 const ROUTE_PREFIX = '/session-complete-delete'
@@ -97,7 +97,12 @@ async function readJsonBody(req, limit = 64 * 1024) {
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > limit) throw new PurgeError('bad-request', 'request body too large')
+    if (size > limit) {
+      // Drop the connection instead of leaving unread bytes queued: on a keep-alive
+      // socket those would be parsed as the start of the next request.
+      req.destroy()
+      throw new PurgeError('bad-request', 'request body too large')
+    }
     chunks.push(chunk)
   }
   if (chunks.length === 0) return {}
@@ -110,19 +115,44 @@ async function readJsonBody(req, limit = 64 * 1024) {
 }
 
 /**
+ * Whether a peer address belongs to this machine.
+ *
+ * The custom header only stops a cross-site form; a script or curl on the same
+ * network can send it too. The route is registered directly on the web server, so
+ * it bypasses the connection layer's own admission checks — when the server is
+ * configured to listen beyond loopback, the peer address is the only thing left
+ * distinguishing "the person at this machine" from "anyone who reached the port".
+ * @param address - `req.socket.remoteAddress`.
+ * @returns true for 127.0.0.0/8 and ::1.
+ */
+function isLoopbackPeer(address) {
+  if (typeof address !== 'string' || address.length === 0) return false
+  // A v4 listener reached over v6 shows up as ::ffff:127.0.0.1.
+  const plain = address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address
+  return plain === '::1' || plain.startsWith('127.')
+}
+
+/**
  * Answer one request with JSON.
  * @param res - the response to own.
  * @param status - HTTP status.
  * @param payload - JSON-serializable body.
  */
 function sendJson(res, status, payload) {
+  // A peer that is already gone cannot take a reply. Writing to a destroyed socket
+  // throws out of the async handler, so the check has to happen here.
+  if (res.writableEnded === true || res.destroyed === true) return
   const body = JSON.stringify(payload)
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-    'content-length': Buffer.byteLength(body),
-  })
-  res.end(body)
+  try {
+    res.writeHead(status, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-length': Buffer.byteLength(body),
+    })
+    res.end(body)
+  } catch {
+    // The connection died between the check and the write; nothing useful is left to do.
+  }
 }
 
 /**
@@ -137,17 +167,56 @@ export function apply(ctx) {
    * `<root>/sessions/<projectKey>/<sessionKey>` shape, so a malformed location
    * can never reach the sessions root or anything above it.
    * @param location - the backend's reported artifact path.
+   * @returns `removed` directories, plus `refused` when the path failed the shape
+   *   guard. A refused path is a real failure the caller must report, not the same
+   *   thing as a Session that was never written to disk.
+   */
+  /**
+   * Resolve a backend-reported location to the directory this plugin may remove.
+   *
+   * Fail closed on the only layout it claims to understand:
+   * `<sessionsRoot>/<projectKey>/<sessionKey>/<file>`. Every segment is checked, so a
+   * changed backend layout degrades to "leave it alone" instead of deleting an
+   * arbitrary directory. `dirname` already normalizes away `.`/`..`, so the checks
+   * are about shape, not traversal.
+   * @param location - the backend's reported artifact path.
+   * @returns the session directory and its project directory, or null when the path
+   *   does not have the accepted shape.
+   */
+  function artifactDirectories(location) {
+    if (typeof location !== 'string' || !isAbsolute(location)) return null
+    const directory = dirname(resolve(location))
+    const project = dirname(directory)
+    const sessionsRoot = dirname(project)
+    if (basename(sessionsRoot) !== 'sessions') return null
+    if (basename(project) === '' || basename(project) === 'sessions') return null
+    if (!SESSION_ID_PATTERN.test(basename(directory))) return null
+    if (!resolve(directory).startsWith(resolve(sessionsRoot) + sep)) return null
+    return { directory, project }
+  }
+
+  /**
+   * Whether a location passes the shape guard. The purge checks this before it
+   * touches workspace accounting, so a refused path is skipped entirely rather
+   * than detached-then-failed.
+   * @param location - the backend's reported artifact path.
+   * @returns true when the path has the accepted shape.
+   */
+  function acceptsArtifact(location) {
+    return artifactDirectories(location) !== null
+  }
+
+  /**
+   * Remove one Session's artifact directory, then its project directory when that
+   * became empty.
+   * @param location - the backend's reported artifact path.
    * @returns the directories that were actually removed.
    */
   async function removeArtifacts(location) {
     const removed = []
-    if (typeof location !== 'string' || !isAbsolute(location)) return removed
-    const directory = dirname(resolve(location))
-    const project = dirname(directory)
-    const root = dirname(project)
-    // Three levels of nesting, each a named segment: root/sessions/project/id.
-    if (basename(project) === 'sessions' || basename(project) === '' || basename(root) === '') return removed
-    if (basename(directory) === '' || basename(directory) === '.' || basename(directory) === '..') return removed
+    const shaped = artifactDirectories(location)
+    if (shaped === null) return removed
+    const { directory, project } = shaped
 
     try {
       await stat(directory)
@@ -284,6 +353,12 @@ export function apply(ctx) {
     if (description.running) {
       throw new PurgeError('session-running', `session "${sessionId}" is in the middle of a turn`)
     }
+    // A running descendant is in the same position as a running parent: its log
+    // would be pulled out from under live work. This path removes directories
+    // directly, so the archive admission hook never sees it.
+    if (description.descendantsRunning.length > 0) {
+      throw new PurgeError('descendant-running', `session "${sessionId}" has a subagent session still running`)
+    }
 
     const removedSessions = []
     const removedDirectories = []
@@ -305,40 +380,65 @@ export function apply(ctx) {
       }
     }
 
+    // The write lease is cross-process. Removing a directory while another process
+    // still holds it leaves that writer appending to an unlinked inode: nothing
+    // errors, and the Session silently keeps working against a file that is gone.
+    // Take the lease for every target we do not already own; refuse when we cannot.
     for (const entry of description.targets) {
-      // Registry accounting first: a failure here still leaves a listed Session
-      // whose log the next attempt can remove, never a ghost with no log.
+      if (entry.attached) continue
       try {
-        await ctx.workspaceRegistry.unarchiveSession(entry.sessionId)
+        const handle = await ctx.sessionPersistence.open(entry.sessionId, 'write')
+        await handle.close()
       } catch (error) {
-        ctx.logger?.warn?.(`session-complete-delete: unarchive "${entry.sessionId}" failed: ${String(error)}`)
+        // A Session that left the disk between planning and now is not a busy one;
+        // removeArtifacts will simply find nothing.
+        if (error?.name === 'SessionPersistenceNotFoundError') continue
+        throw new PurgeError('session-busy', `session "${entry.sessionId}" is held by another writer`)
       }
-      try {
-        await ctx.workspaceRegistry.unpinSession(entry.sessionId)
-      } catch (error) {
-        ctx.logger?.warn?.(`session-complete-delete: unpin "${entry.sessionId}" failed: ${String(error)}`)
-      }
-      for (const workspace of ctx.workspaceRegistry.list()) {
-        if (!workspace.sessionIds.includes(entry.sessionId)) continue
-        try {
-          await workspace.detachSession(entry.sessionId)
-        } catch (error) {
-          ctx.logger?.warn?.(`session-complete-delete: detach "${entry.sessionId}" from "${workspace.id}" failed: ${String(error)}`)
-        }
-      }
-
-      removedDirectories.push(...await removeArtifacts(entry.path))
-      await dropProjectionRecord(entry.sessionId)
-      removedSessions.push(entry.sessionId)
     }
 
-    // A purged cold Session emits nothing of its own, so connected pages need
-    // this notice to drop the row without waiting for a reconnect.
-    for (const id of removedSessions) {
+    // Each target is independent: one failing removal must not abort the rest and
+    // leave the caller without a report. Failures are collected and returned so the
+    // dialog can say "partly done" instead of silently closing as a success.
+    const failures = []
+    for (const entry of description.targets) {
+      // Refuse the path before touching anything. Detaching first and failing the
+      // removal afterwards would leave exactly the shape this plugin promises not
+      // to produce: gone from the list, still on disk.
+      if (!acceptsArtifact(entry.path)) {
+        failures.push({ sessionId: entry.sessionId, message: 'artifact path refused by the safety guard' })
+        ctx.logger?.warn?.(`session-complete-delete: "${entry.sessionId}" refused: artifact path has an unexpected shape`)
+        continue
+      }
       try {
-        ctx.emit('api-session/removed', id)
+        // Registry accounting first: a failure here still leaves a listed Session
+        // whose log the next attempt can remove, never a ghost with no log.
+        try {
+          await ctx.workspaceRegistry.unarchiveSession(entry.sessionId)
+        } catch (error) {
+          ctx.logger?.warn?.(`session-complete-delete: unarchive "${entry.sessionId}" failed: ${String(error)}`)
+        }
+        try {
+          await ctx.workspaceRegistry.unpinSession(entry.sessionId)
+        } catch (error) {
+          ctx.logger?.warn?.(`session-complete-delete: unpin "${entry.sessionId}" failed: ${String(error)}`)
+        }
+        for (const workspace of ctx.workspaceRegistry.list()) {
+          if (!workspace.sessionIds.includes(entry.sessionId)) continue
+          try {
+            await workspace.detachSession(entry.sessionId)
+          } catch (error) {
+            ctx.logger?.warn?.(`session-complete-delete: detach "${entry.sessionId}" from "${workspace.id}" failed: ${String(error)}`)
+          }
+        }
+
+        removedDirectories.push(...await removeArtifacts(entry.path))
+        await dropProjectionRecord(entry.sessionId)
+        removedSessions.push(entry.sessionId)
       } catch (error) {
-        ctx.logger?.warn?.(`session-complete-delete: removal notice for "${id}" failed: ${String(error)}`)
+        const message = error instanceof Error ? error.message : String(error)
+        failures.push({ sessionId: entry.sessionId, message })
+        ctx.logger?.warn?.(`session-complete-delete: "${entry.sessionId}" was not removed: ${message}`)
       }
     }
 
@@ -350,13 +450,26 @@ export function apply(ctx) {
       stored = []
     }
     const survivors = removedSessions.filter(id => stored.includes(id))
+    const vanished = removedSessions.filter(id => !survivors.includes(id))
+
+    // A purged cold Session emits nothing of its own, so connected pages need
+    // this notice to drop the row without waiting for a reconnect. Only a Session
+    // that really left the disk gets one: announcing a removal that did not happen
+    // would drop a sidebar row whose log is still there.
+    for (const id of vanished) {
+      try {
+        ctx.emit('api-session/removed', id)
+      } catch (error) {
+        ctx.logger?.warn?.(`session-complete-delete: removal notice for "${id}" failed: ${String(error)}`)
+      }
+    }
 
     // A resident Session whose Agent still holds the write handle can recreate its
     // artifact on the next append. Sweep once more after the removal notices so a
     // resurrection cannot quietly undo the delete; what remains listed afterwards
     // is reported honestly rather than hidden.
     const resurrected = []
-    for (const id of removedSessions) {
+    for (const id of vanished) {
       const snapshot = await ctx.sessionPersistence.stat(id).catch(() => undefined)
       if (snapshot === undefined) continue
       resurrected.push(id)
@@ -372,7 +485,10 @@ export function apply(ctx) {
       detachedResident,
       resurrected,
       survivors,
-      ok: survivors.length === 0,
+      // Per-target removal errors, so a partly failed batch is reported instead of
+      // being collapsed into a generic failure or hidden behind a success.
+      failures,
+      ok: survivors.length === 0 && failures.length === 0,
     }
   }
 
@@ -433,6 +549,14 @@ export function apply(ctx) {
    */
   async function handle(req, res) {
     try {
+      // Refuse anything that did not come from this machine before doing any work.
+      if (!isLoopbackPeer(req.socket?.remoteAddress)) {
+        // A distinct code: "refresh the page and retry" is useless advice for a
+        // peer that is on another machine by definition.
+        sendJson(res, 403, { ok: false, code: 'remote-forbidden', message: 'loopback clients only' })
+        return
+      }
+
       const url = new URL(req.url ?? ROUTE_PREFIX, 'http://127.0.0.1')
       const action = url.pathname.slice(ROUTE_PREFIX.length + 1)
 
@@ -461,8 +585,8 @@ export function apply(ctx) {
       const code = error instanceof PurgeError ? error.code : 'internal'
       const status = code === 'bad-request' || code === 'bad-session-id' ? 400
         : code === 'not-found' ? 404
-          : code === 'forbidden' ? 403
-            : code === 'session-running' || code === 'session-busy' || code === 'session-live' ? 409
+          : code === 'forbidden' || code === 'remote-forbidden' ? 403
+            : code === 'session-running' || code === 'session-busy' || code === 'session-live' || code === 'descendant-running' ? 409
               : 500
       const message = error instanceof Error ? error.message : String(error)
       if (status >= 500) ctx.logger?.warn?.(`session-complete-delete: ${message}`)

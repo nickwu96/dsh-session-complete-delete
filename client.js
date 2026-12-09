@@ -59,6 +59,8 @@ window.__ModuleLoader__.load({
 .sp-target-path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px; line-height: 1.45; color: var(--dsw-alias-state-error-primary);
   overflow-wrap: anywhere; user-select: all; }
+.sp-note { margin: 0; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary); }
 .sp-error { margin: 0; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere;
   color: var(--dsw-alias-state-error-primary); }
 .sp-actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -103,9 +105,9 @@ window.__ModuleLoader__.load({
         failed: 'Delete failed',
         file: 'Session file: {path}',
         noFile: 'Nothing on disk yet: this session has never been written.',
-        diskTitle: 'These 2 items will be deleted:',
+        diskTitle: 'This folder and its contents will be deleted:',
         folderLabel: 'Folder',
-        fileLabel: 'File{size}',
+        fileLabel: 'File inside it{size}',
         sizeOf: ' ({size})',
         extra: 'Also removes {count} subagent session(s).',
         workspace: 'Workspace: {names}',
@@ -114,7 +116,13 @@ window.__ModuleLoader__.load({
         busyElsewhere: 'Another window is still using this session. Try again in a moment.',
         unavailable: 'The delete service did not answer. Check that the plugin is enabled, then try again.',
         forbidden: 'This page is not allowed to delete sessions. Reload the page and try again.',
+        remoteOnly: 'For safety, sessions can only be deleted from the machine running DSH.',
         deleted: 'Session deleted.',
+        doneBody: 'Its files and records on this computer have been removed.',
+        partialTitle: 'Partly deleted',
+        partialBody: 'Some targets could not be removed.',
+        partial: 'Deleted, but {count} session(s) are still on disk. Refresh and try again.',
+        descendantRunning: 'A subagent session of this one is still running. Wait for it to finish, then delete.',
         resident: 'Done. This session was open in the app, so its in-memory copy stays until you restart; the file and its records are gone.',
         refreshFailed: 'The session was deleted, but the list could not be refreshed. Reload the page.',
       },
@@ -131,9 +139,9 @@ window.__ModuleLoader__.load({
         failed: '删除失败',
         file: '会话文件：{path}',
         noFile: '磁盘上还没有这个会话的文件（从未写入过）。',
-        diskTitle: '将会删除以下2项：',
+        diskTitle: '将会删除这个文件夹及其内容：',
         folderLabel: '文件夹',
-        fileLabel: '文件{size}',
+        fileLabel: '其中的文件{size}',
         sizeOf: '（{size}）',
         extra: '同时删除 {count} 个子代理会话。',
         workspace: '所属工作区：{names}',
@@ -142,7 +150,13 @@ window.__ModuleLoader__.load({
         busyElsewhere: '另一个窗口仍在使用这个会话，请稍后再试。',
         unavailable: '删除服务没有响应。请确认插件已启用，然后重试。',
         forbidden: '当前页面没有删除会话的权限。请刷新页面后重试。',
+        remoteOnly: '出于安全考虑，只能在运行 DSH 的这台机器上删除会话。',
         deleted: '会话已删除。',
+        doneBody: '本机上的文件与相关记录已移除。',
+        partialTitle: '部分删除',
+        partialBody: '有些目标没能删除。',
+        partial: '已删除，但还有 {count} 个会话留在磁盘上。刷新后再试。',
+        descendantRunning: '这个会话的子代理仍在运行，等它结束后再删除。',
         resident: '已删除。这个会话之前在应用里打开过，内存里的副本要等重启才消失；文件与相关记录已经清掉了。',
         refreshFailed: '会话已删除，但列表没能刷新，请刷新页面。',
       },
@@ -159,9 +173,11 @@ window.__ModuleLoader__.load({
     function describeFailure(t, error) {
       const code = error?.code
       if (code === 'session-live' || code === 'session-running') return t('live')
+      if (code === 'descendant-running') return t('descendantRunning')
       if (code === 'not-found' || code === 'bad-session-id') return t('notFound')
       if (code === 'session-busy') return t('busyElsewhere')
       if (code === 'forbidden') return t('forbidden')
+      if (code === 'remote-forbidden') return t('remoteOnly')
       // An unmapped server failure carries its own diagnostic; showing it beats a
       // generic sentence that hides the cause from both the user and the report.
       if (typeof error?.detail === 'string' && error.detail.length > 0) {
@@ -210,10 +226,21 @@ window.__ModuleLoader__.load({
      * @param busy - whether Escape is currently allowed.
      * @returns the effect cleanup.
      */
-    function useDialogKeyboard(cardRef, onCancel, busy) {
+    function useDialogKeyboard(cardRef, firstRef, onCancel, busy) {
+      // Mount/unmount only: remember where focus was, move it to the safe control,
+      // and give it back on close. Doing this in the key-handler effect would let a
+      // `busy` flip yank focus back to the card, or briefly restore the page's
+      // focus while the dialog is still open.
       React.useEffect(() => {
         const previous = document.activeElement
-        cardRef.current?.focus()
+        const target = firstRef.current ?? cardRef.current
+        target?.focus()
+        return () => {
+          if (previous !== null && typeof previous.focus === 'function') previous.focus()
+        }
+      }, [cardRef, firstRef])
+
+      React.useEffect(() => {
         /** @param event - the key event. */
         const onKey = (event) => {
           if (event.key === 'Escape') {
@@ -236,10 +263,7 @@ window.__ModuleLoader__.load({
           }
         }
         document.addEventListener('keydown', onKey, true)
-        return () => {
-          document.removeEventListener('keydown', onKey, true)
-          if (previous !== null && typeof previous.focus === 'function') previous.focus()
-        }
+        return () => document.removeEventListener('keydown', onKey, true)
       }, [busy, onCancel, cardRef])
     }
 
@@ -272,7 +296,9 @@ window.__ModuleLoader__.load({
      */
     function diskTargets(path) {
       if (typeof path !== 'string' || path.length === 0) return null
-      const sep = path.includes('\\') ? '\\' : '/'
+      // A Windows path starts with a drive letter. Sniffing for the first backslash
+      // instead would mis-split a POSIX file name that legitimately contains one.
+      const sep = /^[A-Za-z]:[\\/]/.test(path) ? path[2] : '/'
       // Keep a leading separator: dropping it turned a POSIX absolute path into a
       // relative one ("/home/me/..." became "home/me/..."), which only surfaces on
       // Linux because a Windows path starts with a drive letter instead.
@@ -323,40 +349,60 @@ window.__ModuleLoader__.load({
      */
     function ConfirmDialog({ t, phase, plan, title, busy, error, onCancel, onConfirm }) {
       const card = React.useRef(null)
-      useDialogKeyboard(card, onCancel, busy)
+      const first = React.useRef(null)
+      useDialogKeyboard(card, first, onCancel, busy)
       const ready = phase === 'ready'
-      const single = plan.targets.length === 1 ? plan.targets[0] : null
+      const done = phase === 'done'
+      const partial = phase === 'partial'
+      // Both are terminal: the dialog shows an outcome and only offers Close.
+      const settled = done || partial
+      // Always read the primary target. Taking it only when the list had exactly
+      // one entry hid the paths, the workspace and the subagent count as soon as a
+      // Session had subagent children.
+      const primary = plan.targets.length > 0 ? plan.targets[0] : null
+      const extra = Math.max(plan.targets.length - 1, 0)
 
       return h('div', {
         className: 'sp-root', role: 'presentation',
         onMouseDown: (event) => { if (event.target === event.currentTarget && !busy) onCancel() },
       }, h('div', {
         className: 'sp-card', role: 'dialog', 'aria-modal': 'true',
-        'aria-label': phase === 'blocked' ? t('failed') : t('title'),
+        'aria-label': phase === 'blocked' ? t('failed') : done ? t('deleted') : t('title'),
         'aria-describedby': 'sp-body', tabIndex: -1, ref: card,
       },
       h('h2', { className: `sp-title${ready || busy ? ' danger' : ''}` },
         phase === 'blocked' ? t('failed')
-          : title ? t('titleNamed', { name: title }) : t('title')),
+          : partial ? t('partialTitle')
+            : done ? t('deleted')
+              : title ? t('titleNamed', { name: title }) : t('title')),
+      // `done` has two sources (a resident copy left behind, or a failed list
+      // refresh), so its body cannot claim the session "was open in the app".
+      // The specific reason is carried by the note below instead.
       h('p', { className: 'sp-body', id: 'sp-body' },
-        phase === 'checking' ? t('checking') : t('body')),
+        phase === 'checking' ? t('checking')
+          : partial ? t('partialBody')
+            : done ? t('doneBody')
+              : t('body')),
 
-      single === null || (phase === 'checking') ? null : h('div', { className: 'sp-facts' },
-        single === null
-          ? h('div', { className: 'sp-fact' }, t('extra', { count: Math.max(plan.targets.length - 1, 0) }))
-          : single.path === null
-            ? h('div', { className: 'sp-fact' }, t('noFile'))
-            : h(DiskTargets, { t, target: single }),
+      (phase === 'checking' || settled || primary === null) ? null : h('div', { className: 'sp-facts' },
+        primary.path === null
+          ? h('div', { className: 'sp-fact' }, t('noFile'))
+          : h(DiskTargets, { t, target: primary }),
+        extra > 0 ? h('div', { className: 'sp-fact' }, t('extra', { count: extra })) : null,
         plan.workspaces.length === 0 ? null
           : h('div', { className: 'sp-fact' }, t('workspace', { names: plan.workspaces.map(w => w.title).join(', ') }))),
-      error === null ? null : h('p', { className: 'sp-error', role: 'alert' }, error),
+      // A finished delete reports through a plain note; red is reserved for what
+      // actually went wrong.
+      error === null ? null : settled
+        ? h('p', { className: 'sp-note' }, error)
+        : h('p', { className: 'sp-error', role: 'alert' }, error),
 
       h('div', { className: 'sp-actions' },
         // Cancel holds the initial focus in every phase, so a reflexive Enter
-        // cancels rather than deletes.
+        // cancels rather than deletes. `first` is what the dialog focuses on mount.
         h('button', {
           type: 'button', className: 'sp-btn', onClick: onCancel, disabled: busy,
-          autoFocus: true,
+          ref: first, autoFocus: true,
         }, ready ? t('cancel') : t('close')),
         ready
           ? h('button', {
@@ -443,10 +489,20 @@ window.__ModuleLoader__.load({
               if (cancelled) return
               setPhase('blocked')
               setFailure(describeFailure(getText(), error))
+              // The message says the list has been refreshed, so refresh it: a row
+              // whose Session is gone would otherwise keep sitting in the sidebar.
+              if (error?.code === 'not-found' || error?.code === 'bad-session-id') {
+                try {
+                  await refresh()
+                } catch {
+                  // Refreshing is best-effort; the message already tells the user
+                  // what happened to the Session itself.
+                }
+              }
             }
           })()
           return () => { cancelled = true }
-        }, [request])
+        }, [request, refresh])
 
         const t = getText()
         if (request === null) return null
@@ -457,7 +513,8 @@ window.__ModuleLoader__.load({
           title: request.title,
           plan: plan ?? { targets: [], descendants: [], workspaces: [] },
           busy,
-          error: phase === 'blocked' && failure === null ? t('live') : failure,          onCancel: close,
+          error: phase === 'blocked' && failure === null ? t('live') : failure,
+          onCancel: close,
           onConfirm: async () => {
             setBusy(true)
             setFailure(null)
@@ -473,21 +530,34 @@ window.__ModuleLoader__.load({
               setFailure(describeFailure(getText(), error))
               return
             }
+            // A partial delete is not success. The Host reports both records that
+            // survived on disk and targets whose removal threw; either kind means
+            // something the user asked to be gone is still there.
+            if (outcome?.ok === false) {
+              const survived = Array.isArray(outcome?.survivors) ? outcome.survivors.length : 0
+              const failed = Array.isArray(outcome?.failures) ? outcome.failures.length : 0
+              setBusy(false)
+              setPhase('partial')
+              setFailure(t('partial', { count: Math.max(survived + failed, 1) }))
+              return
+            }
             // The delete already happened; a list that will not refresh is a
-            // separate, reportable problem rather than a failed delete.
+            // separate problem, not a failed delete. It stays in the `done` phase so
+            // the title does not read "failed" over a Session that is already gone.
             try {
               await refresh()
             } catch {
               setBusy(false)
-              setPhase('blocked')
+              setPhase('done')
               setFailure(t('refreshFailed'))
               return
             }
             // A Session the user had open keeps its in-memory copy until the app
-            // restarts; say so once instead of letting them wonder later.
+            // restarts. That is a successful delete with a caveat, not a failure:
+            // report it in the "done" phase so the title does not read "failed".
             if (Array.isArray(outcome?.detachedResident) && outcome.detachedResident.length > 0) {
               setBusy(false)
-              setPhase('blocked')
+              setPhase('done')
               setFailure(t('resident'))
               return
             }
