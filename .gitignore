@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+*.tgz
+
+# Archives produced for manual transfer
+*.zip
+
+# Logs and temp files
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Editor and OS noise
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
