@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Session delete",
+    "title": "dsh-session-complete-delete",
     "description": "Permanently delete a session: its log file on this computer, its cached projections, its search index rows and its workspace entry. Adds a \"Delete this session permanently\" item to every session row's ⋯ menu. By nickwu96.",
     "detail": "docs/DETAIL.en.md"
   }

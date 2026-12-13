@@ -3,6 +3,19 @@
 本项目的所有重要变更都记录在这里。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.2.0 — 2026-12-13
+
+### 变更
+
+- **插件显示名**改为「删除DSH会话」（英文 `dsh-session-complete-delete`）。会话 `⋯` 菜单里的入口仍是「彻底删除本会话」，两者不再混用同一个名字。
+- **图标重绘**：去掉 SVG 自带的深色方底（Plugin Manager 本身会画外层 tile，等于套了两层），改为描边 + 淡填充的垃圾桶；放大加宽桶身，36px 与深色主题下都能辨认。
+- **README 重写**：中英双语精简；换成两张真实界面截图（会话菜单、确认框），并补充各平台的实测范围与测试命令。
+- 新增 npm 发布准备：移除 `private`，声明 `publishConfig.access` 与 `engines.dsh`，补 `dsh-plugin` 关键词，README 增加 npm 安装方式。
+
+### 修复
+
+- README 里的回归测试数量由 22 更正为 25（`tests/client.test.mjs` 13 项 + `tests/host.test.mjs` 12 项）。
+
 ## 1.1.0 — 2026-12-10
 
 这一版是一次系统性代码审查的结果。审查由 **gemini-4-neon** 与 **deepseek-v4.1-flash** 两个模型分别独立完成，覆盖了路径安全、并发写入、状态机与无障碍四个方面；下面列出的问题均由它们发现，并在本版修复。
