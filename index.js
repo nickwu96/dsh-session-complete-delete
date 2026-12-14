@@ -602,8 +602,12 @@ export function apply(ctx) {
     }
   }
 
+  // `auth: 'required'` hands admission to DSH's own route policy (0.2.3+):
+  // an unauthenticated request never reaches this handler. The loopback and
+  // custom-header checks below stay as defence in depth, so a remote-but-
+  // authenticated peer still cannot delete from another machine.
   ctx.effect(
-    () => ctx.webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, handler: handle }),
+    () => ctx.webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, handler: handle, auth: 'required' }),
     'session-complete-delete: purge data plane',
   )
 }

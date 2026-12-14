@@ -17,7 +17,7 @@
 
 > ⚠️ 删除不可撤销，没有回收站，也不做备份。
 
-当前版本 **1.2.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本 **1.3.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 删除范围
 
@@ -64,27 +64,30 @@ dsh plugin --profile web add github:nickwu96/dsh-session-complete-delete
 ## 安全
 
 - **两阶段确认**：先用 `describe` 取到精确目标，才出现破坏性按钮；「取消」持有初始焦点，误按回车不会删
+- **交给宿主鉴权**：路由注册时声明 `auth: 'required'`，未认证请求在进入插件代码之前就被 DSH 拒绝（0.2.3+ 支持，默认即 required）
 - **仅本机**：只接受 `127.0.0.1` / `::1` 来源；写操作另需 `x-session-complete-delete: 1` 请求头，挡掉局域网访问与跨站表单
 - **路径守卫**：会话 id 必须匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$`，路径必须是 `<root>/sessions/<project>/<id>` 形状，校验不过一律不触碰
 - **部分失败如实上报**：单个目标失败不中断其余，对话框显示「部分删除」并列出残留
 
 ## 兼容性与实测
 
-纯源码，零依赖，免构建；Windows / Linux / macOS 同一份代码，后端用 `node:path`，前端按实际分隔符拆分。
+纯源码，零依赖，免构建；要求 DSH **0.2.3+**（路由鉴权 `auth` 字段自 0.2.3-alpha.1 起提供）。Windows / Linux / macOS 同一份代码，后端用 `node:path`，前端按实际分隔符拆分。
 
 | 环境 | 已验证 |
 |---|---|
-| Linux · Alibaba Cloud Linux 4 · DSH 0.2.2-rc.5 · Node 24 | 安装、菜单项位置、确认框内容、`describe` 与 `diagnose` 返回（本页截图取自该环境） |
+| Linux · Alibaba Cloud Linux 4 · DSH 0.2.2-rc.5 与 0.3.0-rc.1 · Node 24 | 安装、菜单项位置、确认框内容、`describe` 与 `diagnose` 返回；0.3.0 下未认证请求返回 401（本页截图取自 0.3.0-rc.1） |
 | Windows · DSH 1.0 | 1.0.0 的菜单、确认框、级联删除与磁盘核对 |
 | CI · Ubuntu · Node 24 | 25 项回归测试：`tests/client.test.mjs` 13 项、`tests/host.test.mjs` 12 项，覆盖级联删除、路径守卫、写租约、来源校验与部分失败 |
 
 ## 排查
 
 ```bash
-curl "http://127.0.0.1:<端口>/session-complete-delete/diagnose?sessionId=<会话 id>"
+# 路由要求 DSH 登录态；不带 cookie 会直接返回 401
+curl -H "Cookie: <从浏览器 DevTools 复制>" \
+  "http://127.0.0.1:<端口>/session-complete-delete/diagnose?sessionId=<会话 id>"
 ```
 
-返回该会话是否在回复、子代理是否在跑、写权是否可用、日志是否还在盘上。只有本机能访问。
+返回该会话是否在回复、子代理是否在跑、写权是否可用、日志是否还在盘上。多数情况下确认框已经写明了原因，不需要这一步。
 
 ## 开发
 
@@ -126,7 +129,7 @@ The screenshots come from the Linux machine above (light theme); the session nam
 
 > ⚠️ Deletion is permanent: no trash, no backup.
 
-Current version **1.2.0**; see [CHANGELOG.md](CHANGELOG.md).
+Current version **1.3.0**; see [CHANGELOG.md](CHANGELOG.md).
 
 ### What gets removed
 
@@ -173,27 +176,30 @@ The dialog states the reason and offers only *Close*. A session that was merely 
 ### Safety
 
 - **Two-phase confirmation**: a `describe` plan first, the destructive button only once the exact targets are known; *Cancel* holds initial focus, so a stray Enter deletes nothing
+- **Host authentication**: routes are registered with `auth: 'required'`, so DSH rejects an unauthenticated request before it reaches plugin code (supported since 0.2.3, and the default there)
 - **Loopback only**: requests must come from `127.0.0.1` / `::1`, and writes additionally require the `x-session-complete-delete: 1` header — neither another machine nor a cross-site form can reach the endpoint
 - **Path guard**: session ids must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$` and paths must have the shape `<root>/sessions/<project>/<id>`; anything else is left untouched
 - **Honest partial failure**: one failing target does not stop the rest; the dialog says *Partly deleted* and lists what survived
 
 ### Compatibility and verification
 
-Plain source, zero dependencies, no build step; one codebase for Windows / Linux / macOS (`node:path` on the Host half, the real separator on the client).
+Plain source, zero dependencies, no build step; requires DSH **0.2.3+** (the `auth` route field exists since 0.2.3-alpha.1). One codebase for Windows / Linux / macOS (`node:path` on the Host half, the real separator on the client).
 
 | Environment | Verified |
 |---|---|
-| Linux · Alibaba Cloud Linux 4 · DSH 0.2.2-rc.5 · Node 24 | Install, menu position, dialog contents, `describe` and `diagnose` responses (the screenshots above come from this machine) |
+| Linux · Alibaba Cloud Linux 4 · DSH 0.2.2-rc.5 and 0.3.0-rc.1 · Node 24 | Install, menu position, dialog contents, `describe` and `diagnose`; an unauthenticated request answers 401 on 0.3.0 (screenshots above are from 0.3.0-rc.1) |
 | Windows · DSH 1.0 | 1.0.0 menu, dialog, cascading delete and on-disk verification |
 | CI · Ubuntu · Node 24 | 25 regression tests — 13 in `tests/client.test.mjs`, 12 in `tests/host.test.mjs` — covering cascading delete, path guards, write leases, origin checks and partial failure |
 
 ### Diagnose
 
 ```bash
-curl "http://127.0.0.1:<端口>/session-complete-delete/diagnose?sessionId=<session id>"
+# The route requires a DSH login; without the cookie it answers 401
+curl -H "Cookie: <copied from browser DevTools>" \
+  "http://127.0.0.1:<端口>/session-complete-delete/diagnose?sessionId=<session id>"
 ```
 
-Returns whether the session is replying, whether a subagent is running, whether the write lease is free, and whether the log is still on disk. Reachable from this machine only.
+Returns whether the session is replying, whether a subagent is running, whether the write lease is free, and whether the log is still on disk. The dialog already states the reason in most cases.
 
 ### Development
 

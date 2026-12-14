@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-complete-delete",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "module",
   "description": "彻底删除 DSH 会话：一次性清掉会话日志文件、投影缓存、搜索索引与工作区记录。A DSH plugin that permanently deletes a session: its log files, projection cache, search index rows and workspace entry.",
   "author": {
@@ -10,7 +10,7 @@
   "license": "MIT",
   "engines": {
     "node": ">=24.0.0",
-    "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+    "dsh": ">=0.2.3-alpha.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"
   },
   "keywords": [
     "dsh",

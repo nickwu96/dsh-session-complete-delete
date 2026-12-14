@@ -3,6 +3,19 @@
 本项目的所有重要变更都记录在这里。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.3.0 — 2026-12-14
+
+### 变更
+
+- **适配 DSH 0.3.0**：`engines.dsh` 改为 `>=0.2.3-alpha.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`。单写 `>=0.2.3` 会把 `0.3.0-rc.1` 排除在外——node-semver 只在范围的某个比较符与目标共享同一 `major.minor.patch` 且自身带预发布标签时才放行预发布版本，所以 0.3.0 线必须单独列一支。
+- **路由接入宿主鉴权**：`webServer.register` 增加 `auth: 'required'`，未认证请求在进入插件代码之前就被 DSH 拒绝。插件自己的回环来源与自定义请求头校验保留，作为纵深防御。
+- 兼容性要求提升为 DSH **0.2.3+**（`auth` 字段自 0.2.3-alpha.1 起提供）。
+- README/INSTALL 同步：0.3.0 实测结论、未认证请求返回 401、`diagnose` 需要登录 cookie。
+
+### 修复
+
+- 在 0.3.0-rc.1 下插件曾被 `engines.dsh` 判定不兼容而整包跳过（启动日志 `skipping profile bundle`），菜单里看不到入口；现在正常加载。
+
 ## 1.2.0 — 2026-12-13
 
 ### 变更
