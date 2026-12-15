@@ -125,8 +125,16 @@ function textOf(element) {
 
 const loader = { load(definition) { this.definition = definition } }
 
+// The restart status the mock Host answers with. Individual tests can change
+// it to exercise an unavailable host (Desktop) or running Sessions.
+let restartStatus = {
+  available: true, mode: 'self', reason: null, running: 0, boot: 'boot-1',
+  logFile: '/tmp/dsh-session-complete-delete-restart.log',
+}
+let reloads = 0
+
 const sandbox = {
-  window: { __ModuleLoader__: loader },
+  window: { __ModuleLoader__: loader, location: { reload() { reloads += 1 } } },
   document: {
     head: { append(node) { styleTags.push(node) } },
     createElement() { return { dataset: {}, textContent: '', remove() { this.removed = true } } },
@@ -187,8 +195,38 @@ const sandbox = {
           : { ok: true, survivors: [] }
       return { status: 200, async json() { return { ok: true, value } } }
     }
+    if (url === '/session-complete-delete/restart') {
+      const method = init !== undefined && init.method !== undefined ? init.method : 'GET'
+      if (method === 'POST') {
+        if (restartStatus.available !== true) {
+          return {
+            status: 409,
+            async json() {
+              return { ok: false, code: 'restart-unavailable', reason: restartStatus.reason, message: 'nope' }
+            },
+          }
+        }
+        const acceptedBoot = restartStatus.boot
+        const acceptedMode = restartStatus.mode
+        // The next host process answers with a different boot id. The page
+        // must wait for that, not reload at the old host's first answer.
+        restartStatus = { ...restartStatus, boot: 'boot-after-restart' }
+        return {
+          status: 202,
+          async json() {
+            return { ok: true, value: { scheduled: true, boot: acceptedBoot, mode: acceptedMode } }
+          },
+        }
+      }
+      return { status: 200, async json() { return { ok: true, value: restartStatus } } }
+    }
+    if (url === '/session-complete-delete/ping') {
+      return { status: 200, async json() { return { ok: true, value: { boot: restartStatus.boot } } } }
+    }
     return { status: 404, async json() { return { ok: false, code: 'not-found', message: 'nope' } } }
   },
+  setTimeout,
+  clearTimeout,
   console,
   URL,
 }
@@ -472,6 +510,7 @@ if (!residentLabels.includes('永久删除')) {
     .flatMap(n => [].concat(n.props.children ?? []))
   if (afterButtons.includes('永久删除')) throw new Error('the done phase still offers the destructive button')
   if (!afterButtons.includes('关闭')) throw new Error('the done phase offers no Close button')
+  if (!afterButtons.includes('立即重启')) throw new Error('the resident done phase offers no Restart button')
 }
 
 // 10. Focus management must not be tied to `busy`: a busy flip used to re-run the
@@ -614,6 +653,105 @@ if (!residentLabels.includes('永久删除')) {
   }
 }
 
+// 16. A host that cannot restart itself must not offer the button: Desktop is
+// routed to its app shell and the reason is shown instead.
+{
+  restartStatus = { available: false, mode: 'desktop', reason: 'desktop', running: 0, boot: 'boot-desktop' }
+  const dHost = mount(overlay.component, {})
+  const dRow = flatten(mount(menu.component, {
+    sessionId: 'resident-one', displayTitle: 'was open', useMenuOpenState: () => [true, () => {}],
+  }).element).find(node => node.type === 'button')
+  dRow.props.onClick()
+  repaint(dHost.instance)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  await Promise.resolve()
+  const beforeD = repaint(dHost.instance)
+  const confirmD = flatten(beforeD).filter(n => n.type === 'button')
+    .find(n => [].concat(n.props.children ?? []).includes('永久删除'))
+  if (confirmD === undefined) throw new Error('the desktop restart test offered no confirm button')
+  confirmD.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  await Promise.resolve()
+  const textD = textOf(repaint(dHost.instance))
+  if (!textD.includes('桌面应用')) throw new Error(`the desktop explanation is missing: ${textD.slice(0, 200)}`)
+  const buttonsD = flatten(repaint(dHost.instance)).filter(n => n.type === 'button')
+    .flatMap(n => [].concat(n.props.children ?? []))
+  if (buttonsD.includes('立即重启')) throw new Error('a desktop host still offers the restart button')
+  restartStatus = {
+    available: true, mode: 'self', reason: null, running: 0, boot: 'boot-1',
+    logFile: '/tmp/dsh-session-complete-delete-restart.log',
+  }
+}
+
+// 17. A restart that would interrupt running Sessions says so before it is
+// pressed; the count comes from the Host, not from the delete's goal.
+{
+  restartStatus = {
+    available: true, mode: 'self', reason: null, running: 2, boot: 'boot-1',
+    logFile: '/tmp/dsh-session-complete-delete-restart.log',
+  }
+  const rHost = mount(overlay.component, {})
+  const rRow = flatten(mount(menu.component, {
+    sessionId: 'resident-one', displayTitle: 'was open', useMenuOpenState: () => [true, () => {}],
+  }).element).find(node => node.type === 'button')
+  rRow.props.onClick()
+  repaint(rHost.instance)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  await Promise.resolve()
+  const beforeR = repaint(rHost.instance)
+  const confirmR = flatten(beforeR).filter(n => n.type === 'button')
+    .find(n => [].concat(n.props.children ?? []).includes('永久删除'))
+  if (confirmR === undefined) throw new Error('the running-restart test offered no confirm button')
+  confirmR.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  await Promise.resolve()
+  const textR = textOf(repaint(rHost.instance))
+  if (!textR.includes('中断 2 个正在运行的会话')) {
+    throw new Error(`the running-restart warning is missing: ${textR.slice(0, 240)}`)
+  }
+  restartStatus = {
+    available: true, mode: 'self', reason: null, running: 0, boot: 'boot-1',
+    logFile: '/tmp/dsh-session-complete-delete-restart.log',
+  }
+}
+
+// 18. Pressing the button posts the headed request, waits for a genuinely new
+// boot id, and reloads the page when it arrives.
+{
+  restartStatus = {
+    available: true, mode: 'self', reason: null, running: 0, boot: 'boot-1',
+    logFile: '/tmp/dsh-session-complete-delete-restart.log',
+  }
+  reloads = 0
+  const sHost = mount(overlay.component, {})
+  const sRow = flatten(mount(menu.component, {
+    sessionId: 'resident-one', displayTitle: 'was open', useMenuOpenState: () => [true, () => {}],
+  }).element).find(node => node.type === 'button')
+  sRow.props.onClick()
+  repaint(sHost.instance)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  await Promise.resolve()
+  const beforeS = repaint(sHost.instance)
+  const confirmS = flatten(beforeS).filter(n => n.type === 'button')
+    .find(n => [].concat(n.props.children ?? []).includes('永久删除'))
+  if (confirmS === undefined) throw new Error('the restart click test offered no confirm button')
+  confirmS.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  await Promise.resolve()
+  const doneS = repaint(sHost.instance)
+  const restartS = flatten(doneS).filter(n => n.type === 'button')
+    .find(n => [].concat(n.props.children ?? []).includes('立即重启'))
+  if (restartS === undefined) throw new Error('the restart click test offered no restart button')
+  const postsBefore = fetched.filter(c => c.url === '/session-complete-delete/restart' && c.init?.method === 'POST').length
+  await restartS.props.onClick()
+  const posts = fetched.filter(c => c.url === '/session-complete-delete/restart' && c.init?.method === 'POST')
+  if (posts.length !== postsBefore + 1) throw new Error('the restart button did not post one restart request')
+  if (posts[posts.length - 1].init.headers['x-session-complete-delete'] !== '1') {
+    throw new Error('the restart request lacks its header')
+  }
+  if (reloads !== 1) throw new Error(`the page did not reload after the new boot answered (reloads=${reloads})`)
+}
+
 console.log('PASS: factory, apply, dictionaries, both slot registrations')
 console.log('PASS: menu row is a localized danger menuitem that dismisses the menu')
 console.log('PASS: dialog names the exact file and workspace, is modal, has cancel + confirm')
@@ -627,4 +765,7 @@ console.log('PASS: a refresh failure after a delete is still titled as deleted')
 console.log('PASS: a done body stays generic across both done sources')
 console.log('PASS: a partial delete is titled partly deleted, not failed')
 console.log('PASS: a non-local refusal gives local-only advice')
+console.log('PASS: a resident delete offers a restart, and says how many Sessions it interrupts')
+console.log('PASS: a desktop host explains itself instead of offering the restart button')
+console.log('PASS: a restart waits for a new boot id before reloading the page')
 console.log('menu options:', JSON.stringify(menu.options))

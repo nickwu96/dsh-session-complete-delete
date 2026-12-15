@@ -37,14 +37,22 @@
  * @module dsh-session-complete-delete
  */
 
+import { spawn as spawnProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { readdir, rm, rmdir, stat } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { nodeExecutable, planRestart, RESTART_HELPER } from './restart.js'
 
 /** Prefix of every route this bundle owns. */
 const ROUTE_PREFIX = '/session-complete-delete'
 
 /** Header a mutating request must send, so a cross-site form cannot reach it. */
 const CSRF_HEADER = 'x-session-complete-delete'
+
+/** This process's identity. A restarted host gets a new one, which is how the page knows it is back. */
+const BOOT_ID = randomUUID()
 
 /** The projection-cache domain whose records outlive the log they describe. */
 const PROJECTION_DOMAIN = 'session_projcache'
@@ -542,6 +550,255 @@ export function apply(ctx) {
     return run
   }
 
+  /** Whether a restart has already been accepted by this process. */
+  let restarting = false
+
+  /**
+   * The host facts that decide how a restart may happen.
+   * @returns the plan from ./restart.js.
+   */
+  function restartPlan() {
+    return planRestart({
+      profileName: ctx.get('profileContext')?.name,
+      electronVersion: process.versions.electron,
+      hasExit: typeof ctx.get('appExit') === 'function',
+    })
+  }
+
+  /**
+   * The restart state sent to the page. The launch command itself is not part
+   * of it: the page only needs to know whether a restart is possible, how many
+   * turns it would interrupt, and where to look when it does not come back.
+   * @param plan - the computed plan.
+   * @returns a JSON-safe status object.
+   */
+  function restartInfo(plan) {
+    const agents = typeof ctx.agents?.list === 'function' ? ctx.agents.list() : []
+    const running = agents.filter(agent => agent?.status === 'running').length
+    const info = {
+      available: plan.available === true,
+      mode: plan.mode,
+      reason: plan.reason ?? null,
+      running,
+      boot: BOOT_ID,
+    }
+    if (typeof plan.command === 'string') info.command = plan.command
+    if (plan.mode === 'self') info.logFile = restartLogFile()
+    return info
+  }
+
+  /**
+   * Where the detached helper records what it did.
+   * @returns an absolute log path under the DSH home.
+   */
+  function restartLogFile() {
+    const configured = ctx.get('profileContext')?.home
+    const home = typeof configured === 'string' && configured.length > 0
+      ? configured
+      : typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME.length > 0
+        ? process.env.DSH_HOME
+        : join(homedir(), '.dsh')
+    return join(home, 'logs', 'session-complete-delete-restart.log')
+  }
+
+  /**
+   * The port this request was served on.
+   * @param req - the incoming request.
+   * @returns the port, or null when neither the socket nor the origin names one.
+   */
+  function restartPort(req) {
+    const local = req.socket?.localPort
+    if (Number.isInteger(local) && local > 0 && local < 65536) return local
+    try {
+      const origin = ctx.webServer.getOrigin()
+      if (typeof origin === 'string') {
+        const url = new URL(origin)
+        if (url.port !== '') {
+          const port = Number(url.port)
+          if (Number.isInteger(port) && port > 0 && port < 65536) return port
+        }
+        return url.protocol === 'https:' ? 443 : 80
+      }
+    } catch {
+      // No origin to read; the caller reports that the port is unknown.
+    }
+    return null
+  }
+
+  /**
+   * The address the helper should probe. It is the local end of this request,
+   * so a host bound to a concrete address (including ::1) is probed where it
+   * actually listens rather than at a guessed loopback literal.
+   * @param req - the incoming request.
+   * @returns the probe address.
+   */
+  function restartProbeHost(req) {
+    const raw = req.socket?.localAddress
+    if (typeof raw !== 'string' || raw.length === 0) return '127.0.0.1'
+    // A dual-stack v4-mapped address is reached over IPv4; probe that form.
+    return raw.startsWith('::ffff:') ? raw.slice('::ffff:'.length) : raw
+  }
+
+  /**
+   * Ask the launcher for its graceful exit. This is the only supported
+   * shutdown seam a profile plugin has; without it the restart is refused
+   * rather than replaced with a forceful process.exit().
+   */
+  function requestExit() {
+    const exit = ctx.get('appExit')
+    if (typeof exit !== 'function') return
+    try {
+      exit(0)
+    } catch (error) {
+      ctx.logger?.warn?.(`session-complete-delete: graceful exit failed: ${String(error)}`)
+    }
+  }
+
+  /**
+   * Whether a restart request came from the page this bundle is served to.
+   *
+   * The loopback peer check already rejects other machines. This additionally
+   * rejects requests a browser marks cross-site, requests carrying proxy
+   * forwarding headers, and a Host/Origin pair that does not name a loopback
+   * authority: without that, a DNS-rebinding page could reach the local port
+   * through a name it controls. A RESTART carries no user data, but it stops
+   * the whole harness, so it gets the strictest form of this check.
+   * @param req - the incoming request.
+   * @returns true when the request may restart the host.
+   */
+  function trustedRestartRequest(req) {
+    if (req.headers['sec-fetch-site'] === 'cross-site') return false
+    if (req.headers.forwarded !== undefined
+      || req.headers['x-forwarded-for'] !== undefined
+      || req.headers['x-real-ip'] !== undefined) return false
+
+    const host = req.headers.host
+    if (typeof host !== 'string' || host.length === 0) return false
+    let hostname
+    try {
+      hostname = new URL(`http://${host}`).hostname.toLowerCase()
+    } catch {
+      return false
+    }
+    if (!(hostname === 'localhost' || hostname === '::1' || hostname === '[::1]' || hostname.startsWith('127.'))) {
+      return false
+    }
+
+    const origin = req.headers.origin
+    if (typeof origin !== 'string' || origin.length === 0) return false
+    try {
+      const parsed = new URL(origin)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+      // Compare the authority by host name only: recent Chrome omits the port
+      // from a loopback Origin. The custom header still forces a preflight on
+      // any cross-origin fetch this bundle never grants.
+      return parsed.hostname.toLowerCase() === hostname
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Relaunch a directly started host through the detached helper.
+   * @param plan - a usable `self` plan.
+   * @param port - the port the replacement must bind, or null.
+   * @param host - the address to probe.
+   */
+  function scheduleSelfRestart(plan, port, host) {
+    try {
+      const logFile = restartLogFile()
+      try {
+        mkdirSync(dirname(logFile), { recursive: true })
+      } catch {
+        // The helper gets the same path on argv; a failure here is reported by
+        // the host's own warning below rather than hidden.
+      }
+      const payload = {
+        file: plan.launch.file,
+        args: plan.launch.args,
+        cwd: plan.launch.cwd,
+        viaShell: plan.launch.viaShell === true,
+        port,
+        host,
+        logFile,
+      }
+      const payloadPath = join(tmpdir(), `dsh-session-complete-delete-restart-${String(process.pid)}-${String(Date.now())}.json`)
+      writeFileSync(payloadPath, JSON.stringify(payload), { mode: 0o600 })
+      const child = spawnProcess(nodeExecutable(), [RESTART_HELPER, payloadPath, logFile], {
+        detached: true,
+        stdio: 'ignore',
+        env: process.env,
+        windowsHide: true,
+      })
+      let failed = false
+      child.once('error', (error) => {
+        failed = true
+        restarting = false
+        ctx.logger?.warn?.(`session-complete-delete: could not start the restart helper: ${String(error)}`)
+      })
+      child.unref()
+      // Leave the helper enough time to be running before the graceful exit
+      // closes this process. It waits for the port itself, so the order is safe.
+      setTimeout(() => { if (!failed) requestExit() }, 800)
+    } catch (error) {
+      restarting = false
+      ctx.logger?.warn?.(`session-complete-delete: could not schedule the restart: ${String(error)}`)
+    }
+  }
+
+  /**
+   * Ask systemd to restart the unit that owns this process.
+   * @param plan - a usable `systemd` plan.
+   */
+  function scheduleSystemdRestart(plan) {
+    if (typeof plan.unit !== 'string' || !/^[A-Za-z0-9:_.@\\-]+\.service$/u.test(plan.unit)) {
+      restarting = false
+      ctx.logger?.warn?.('session-complete-delete: refused an unexpected systemd unit name')
+      return
+    }
+    try {
+      const args = [...(plan.scope === 'user' ? ['--user'] : []), '--no-block', 'restart', plan.unit]
+      const child = spawnProcess('systemctl', args, {
+        detached: true,
+        stdio: 'ignore',
+        env: process.env,
+        windowsHide: true,
+      })
+      let failed = false
+      let exitCode = null
+      child.once('error', (error) => {
+        failed = true
+        restarting = false
+        ctx.logger?.warn?.(`session-complete-delete: systemctl restart failed to start: ${String(error)}`)
+      })
+      child.once('exit', (code) => {
+        exitCode = code
+        if (code === 0) {
+          // The job is queued. Ask for the graceful exit as well in case the
+          // stop half of that job has not reached this process yet.
+          setTimeout(() => { requestExit() }, 300)
+        } else {
+          restarting = false
+          ctx.logger?.warn?.(`session-complete-delete: systemctl restart exited with code ${String(code)}`)
+        }
+      })
+      child.unref()
+      // `--no-block` should return as soon as the job is queued. A systemctl
+      // that never answered has not confirmed the request; do not stop the
+      // service on an unconfirmed restart (permission or unit errors answer
+      // with a non-zero exit, which is handled above).
+      setTimeout(() => {
+        if (!failed && exitCode === null) {
+          restarting = false
+          ctx.logger?.warn?.('session-complete-delete: systemctl restart did not settle; not exiting')
+        }
+      }, 5000)
+    } catch (error) {
+      restarting = false
+      ctx.logger?.warn?.(`session-complete-delete: could not ask systemd to restart: ${String(error)}`)
+    }
+  }
+
   /**
    * Answer one purge data-plane request.
    * @param req - the incoming request.
@@ -559,6 +816,73 @@ export function apply(ctx) {
 
       const url = new URL(req.url ?? ROUTE_PREFIX, 'http://127.0.0.1')
       const action = url.pathname.slice(ROUTE_PREFIX.length + 1)
+
+      // The page polls this while a restart is in flight and only accepts a
+      // different boot id. The old host can answer once or twice before it
+      // exits, so "the port answered" is not evidence that the replacement is
+      // already serving.
+      if (action === 'ping' && req.method === 'GET') {
+        sendJson(res, 200, { ok: true, value: { boot: BOOT_ID } })
+        return
+      }
+
+      if (action === 'restart') {
+        if (req.method === 'GET') {
+          sendJson(res, 200, { ok: true, value: restartInfo(restartPlan()) })
+          return
+        }
+        if (req.method === 'POST') {
+          if (req.headers[CSRF_HEADER] !== '1') {
+            sendJson(res, 403, { ok: false, code: 'restart-forbidden', message: 'missing request header' })
+            return
+          }
+          if (!trustedRestartRequest(req)) {
+            sendJson(res, 403, { ok: false, code: 'restart-forbidden', message: 'restart is limited to same-origin loopback requests' })
+            return
+          }
+          // Drain a body, if one was sent, so the next request on this
+          // keep-alive connection is not parsed as a new request line.
+          await readJsonBody(req)
+          if (restarting) {
+            sendJson(res, 409, { ok: false, code: 'restart-busy', message: 'a restart is already scheduled' })
+            return
+          }
+          const plan = restartPlan()
+          if (!plan.available) {
+            sendJson(res, 409, {
+              ok: false,
+              code: 'restart-unavailable',
+              reason: plan.reason ?? null,
+              message: 'this host cannot be restarted from here',
+            })
+            return
+          }
+          const port = plan.mode === 'self' ? restartPort(req) : null
+          if (plan.mode === 'self' && port === null) {
+            sendJson(res, 409, {
+              ok: false,
+              code: 'restart-unavailable',
+              reason: 'no-port',
+              message: 'the listening port could not be determined',
+            })
+            return
+          }
+          const host = plan.mode === 'self' ? restartProbeHost(req) : null
+          restarting = true
+          const info = restartInfo(plan)
+          sendJson(res, 202, {
+            ok: true,
+            value: { scheduled: true, boot: BOOT_ID, mode: plan.mode, running: info.running },
+          })
+          // Give the 202 a moment to leave the socket before this process is
+          // asked to exit. The replacement runs independently of the page.
+          setTimeout(() => {
+            if (plan.mode === 'systemd') scheduleSystemdRestart(plan)
+            else scheduleSelfRestart(plan, port, host)
+          }, 150)
+          return
+        }
+      }
 
       if (action === 'describe' && req.method === 'GET') {
         sendJson(res, 200, { ok: true, value: await plan(requireSessionId(url.searchParams.get('sessionId'))) })

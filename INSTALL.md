@@ -37,7 +37,7 @@ profile 的 `package.json` 里两处都要有：
 ```json
 {
   "dependencies": {
-    "dsh-session-complete-delete": "1.2.0"
+    "dsh-session-complete-delete": "1.4.0"
   },
   "dsh": {
     "profile": {
@@ -69,6 +69,8 @@ dsh-session-complete-delete/
 ├── cordis.patch.yml    把插件插入 DSH Loader 的一行补丁
 ├── index.js            Host 侧：删除逻辑 + 回环路由（改动需重启）
 ├── client.js           客户端：菜单项 + 确认框
+├── restart.js          重启规划（systemd / 直接启动 / Desktop / 容器分流）
+├── restart-helper.js   脱离终端的替代进程助手
 ├── icon.svg            插件图标
 ├── locale/
 │   ├── en.json         插件描述（英文）
@@ -78,7 +80,7 @@ dsh-session-complete-delete/
 │   ├── DETAIL.en.md    插件详情页（英文）
 │   ├── preview-menu.png    会话行菜单截图
 │   └── preview-dialog.png  确认框截图
-├── tests/              Host / 客户端两套回归测试
+├── tests/              Host / 客户端 / 重启规划三套回归测试
 ├── CHANGELOG.md
 ├── README.md
 └── LICENSE

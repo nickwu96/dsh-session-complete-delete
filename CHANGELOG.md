@@ -3,6 +3,32 @@
 本项目的所有重要变更都记录在这里。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 1.4.0 — 2026-12-15
+
+### 新增
+
+- **删除成功后可一键重启**：删除打开过的会话后，成功框出现「立即重启」，重启后宿主内存里的副本消失。按钮按启动方式分流：
+  - systemd：执行 `systemctl [--user] restart --no-block <unit>`，由 systemd 发 SIGTERM，DSH 自己优雅收尾后重新拉起；
+  - 直接启动：一个脱离终端的助手等待端口释放，用原命令、参数、环境和 cwd 重新启动，端口连续 8 秒可用才算成功；
+  - DSH Desktop 与容器：不提供按钮，成功框说明由应用或容器负责。
+- 重启前显示会被中断的正在运行会话数量；重启后页面按进程 boot id 确认新宿主并自动刷新；超时给出助手日志路径或 `systemctl` 命令。
+- 重启属于优雅退出：使用 DSH 的 `appExit(0)` 或 systemd 的 SIGTERM，不使用强杀。
+
+### 安全
+
+- 重启接口复用宿主鉴权与 `x-session-complete-delete: 1` 请求头，并额外要求 `Host` / `Origin` 同属回环地址、拒绝代理转发头与跨站标记；只接受本机合法页面。
+
+### 测试
+
+- 新增 `tests/restart.test.mjs`（7 项）：systemd 单元解析、托管识别（含继承标记的误判防护）、容器与 Desktop 分流、启动命令重建（argv/execArgv/cwd/Windows shim）和各种不可用原因。
+- `tests/host.test.mjs` 增至 15 项（重启状态、CSRF/同源/来源校验、Desktop 分流）；`tests/client.test.mjs` 增至 16 项（重启按钮、Desktop 说明、运行中会话数提示、等待新 boot id 后刷新）。合计 38 项。
+- 在本机用 DSH 进程的真实 cgroup 核对了 systemd 路径解析；重启助手用真实临时端口完成了等待释放 → 拉起 → 连续健康确认的冒烟。
+
+### 说明
+
+- 整条按钮链路需要重启 DSH 装载新的 Host 半后，在界面上点一次验证（本次没有替你重启，以免中断当前会话）。
+- 托管识别仅覆盖「systemd 标记 + 父进程是 systemd」；包装器启动的 unit、launchd、pm2 不会被自动识别，可能与它们自己的自动重启竞争，README 已说明。
+
 ## 1.3.0 — 2026-12-14
 
 ### 变更

@@ -63,6 +63,7 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-secondary); }
 .sp-error { margin: 0; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere;
   color: var(--dsw-alias-state-error-primary); }
+.sp-restart { display: flex; flex-direction: column; gap: 6px; }
 .sp-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .sp-btn { appearance: none; border-radius: 8px; padding: 6px 14px; font: inherit; font-size: 13px;
   cursor: pointer; border: 1px solid var(--dsw-alias-border-l2); background: transparent;
@@ -125,6 +126,24 @@ window.__ModuleLoader__.load({
         descendantRunning: 'A subagent session of this one is still running. Wait for it to finish, then delete.',
         resident: 'Done. This session was open in the app, so its in-memory copy stays until you restart; the file and its records are gone.',
         refreshFailed: 'The session was deleted, but the list could not be refreshed. Reload the page.',
+        restart: 'Restart now',
+        restarting: 'Restarting…',
+        restartingNote: 'Waiting for DSH to come back; this page reloads by itself when it does.',
+        restartInterrupts: 'Restarting will interrupt {count} running session(s).',
+        restartAfter: 'This page reloads by itself when DSH is back.',
+        restartUnavailable: 'DSH cannot be restarted from here right now.',
+        restartDesktop: 'This window belongs to the DSH desktop app, which owns the restart. Quit and reopen the app; the in-memory copy goes away after that.',
+        restartContainer: 'DSH runs in a container, which owns the restart. Restart the container or its orchestrator job.',
+        restartSystemdUnit: 'DSH is managed by systemd, but its unit could not be identified. Restart the service with systemctl manually.',
+        restartNoExit: 'This host provides no graceful exit, so it cannot be restarted from here. Restart DSH manually.',
+        restartNoLaunch: 'The DSH launch command could not be determined, so a replacement cannot be started. Restart DSH manually.',
+        restartNoPort: 'The DSH listening port could not be determined. Restart DSH manually.',
+        restartTimeout: 'The restart was requested, but DSH did not come back in time. Reload the page or restart DSH manually.',
+        restartTimeoutHint: 'The restart was requested, but DSH did not come back in time. Restart it manually; diagnostic detail: {hint}',
+        restartFailed: 'The restart request failed.',
+        restartDenied: 'This page cannot restart DSH. Reload the page and try again.',
+        restartBusy: 'A restart is already in progress.',
+        restartRemoteOnly: 'For safety, DSH can only be restarted from the machine it runs on.',
       },
       zh: {
         purge: '彻底删除本会话',
@@ -159,6 +178,24 @@ window.__ModuleLoader__.load({
         descendantRunning: '这个会话的子代理仍在运行，等它结束后再删除。',
         resident: '已删除。这个会话之前在应用里打开过，内存里的副本要等重启才消失；文件与相关记录已经清掉了。',
         refreshFailed: '会话已删除，但列表没能刷新，请刷新页面。',
+        restart: '立即重启',
+        restarting: '正在重启…',
+        restartingNote: '正在等待 DSH 回来；回来后本页会自动刷新。',
+        restartInterrupts: '重启会中断 {count} 个正在运行的会话。',
+        restartAfter: 'DSH 回来后本页会自动刷新。',
+        restartUnavailable: '现在无法从这里重启 DSH。',
+        restartDesktop: '这是 DSH 桌面应用的窗口，重启由应用负责。请退出并重新打开应用；重启后内存里的副本就会消失。',
+        restartContainer: 'DSH 运行在容器里，重启由容器负责。请重启容器或它的编排任务。',
+        restartSystemdUnit: 'DSH 由 systemd 托管，但没能确定要重启的单元。请手动运行 systemctl restart 重启对应服务。',
+        restartNoExit: '这个宿主没有提供优雅退出接口，无法从这里重启。请手动重启 DSH。',
+        restartNoLaunch: '没能确定 DSH 的启动方式，无法自动拉起新进程。请手动重启 DSH。',
+        restartNoPort: '没能确定 DSH 的监听端口，无法自动重启。请手动重启 DSH。',
+        restartTimeout: '已发出重启请求，但 DSH 没有在等待时间内回来。请刷新页面或手动重启 DSH。',
+        restartTimeoutHint: '已发出重启请求，但 DSH 没有在等待时间内回来。请手动重启；诊断信息：{hint}',
+        restartFailed: '重启请求失败。',
+        restartDenied: '当前页面不能重启 DSH。请刷新页面后重试。',
+        restartBusy: '已经在重启了。',
+        restartRemoteOnly: '出于安全考虑，只能在运行 DSH 的这台机器上重启。',
       },
     }
 
@@ -187,6 +224,43 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Explain why a host cannot be restarted from here.
+     * @param t - bound translate function.
+     * @param info - the restart status or failure carrying a reason.
+     * @returns the localized sentence.
+     */
+    function describeRestartReason(t, info) {
+      switch (info?.reason) {
+        case 'desktop': return t('restartDesktop')
+        case 'container': return t('restartContainer')
+        case 'systemd-unit': return t('restartSystemdUnit')
+        case 'no-exit': return t('restartNoExit')
+        case 'no-launch': return t('restartNoLaunch')
+        case 'no-port': return t('restartNoPort')
+        default: return t('restartUnavailable')
+      }
+    }
+
+    /**
+     * Translate a failed restart request. Restart has its own vocabulary: a
+     * delete's "not found" or "another window is using it" would be wrong here.
+     * @param t - bound translate function.
+     * @param error - the thrown failure carrying an optional code.
+     * @returns display text.
+     */
+    function describeRestartFailure(t, error) {
+      const code = error?.code
+      if (code === 'restart-forbidden') return t('restartDenied')
+      if (code === 'remote-forbidden') return t('restartRemoteOnly')
+      if (code === 'restart-busy') return t('restartBusy')
+      if (code === 'restart-unavailable') {
+        return typeof error?.reason === 'string' ? describeRestartReason(t, error) : t('restartUnavailable')
+      }
+      if (typeof error?.detail === 'string' && error.detail.length > 0) return `${t('restartFailed')} ${error.detail}`
+      return t('restartFailed')
+    }
+
+    /**
      * One fetch against the bundle's own route.
      * @param path - path below the route prefix, including its query string.
      * @param init - fetch options.
@@ -208,13 +282,36 @@ window.__ModuleLoader__.load({
       } catch {
         const failure = new Error(`HTTP ${response.status}`)
         failure.code = response.status === 403 ? 'forbidden' : 'unreachable'
+        failure.status = response.status
         throw failure
       }
       if (payload !== null && payload.ok === true) return payload.value
       const failure = new Error(payload?.message ?? `HTTP ${response.status}`)
       failure.code = payload?.code ?? 'internal'
+      failure.status = response.status
       if (typeof payload?.detail === 'string') failure.detail = payload.detail
+      if (typeof payload?.reason === 'string') failure.reason = payload.reason
+      if (typeof payload?.running === 'number') failure.running = payload.running
       throw failure
+    }
+
+    /** Reload the page once the replacement host answers. */
+    function reloadPage() {
+      if (typeof window !== 'undefined' && window.location !== undefined
+        && typeof window.location.reload === 'function') {
+        window.location.reload()
+        return
+      }
+      if (typeof location !== 'undefined' && typeof location.reload === 'function') location.reload()
+    }
+
+    /**
+     * Wait for a number of milliseconds.
+     * @param milliseconds - the delay.
+     * @returns a promise that resolves after it.
+     */
+    function delay(milliseconds) {
+      return new Promise(resolve => setTimeout(resolve, milliseconds))
     }
 
     /**
@@ -347,14 +444,24 @@ window.__ModuleLoader__.load({
      * @param props - text, phase, plan, transient state, and the callbacks.
      * @returns the dialog element.
      */
-    function ConfirmDialog({ t, phase, plan, title, busy, error, onCancel, onConfirm }) {
+    function ConfirmDialog({
+      t, phase, plan, title, busy, error,
+      resident = false, restart = null, restartPhase = 'idle', restartError = null,
+      onCancel, onConfirm, onRestart,
+    }) {
       const card = React.useRef(null)
       const first = React.useRef(null)
-      useDialogKeyboard(card, first, onCancel, busy)
+      // A restart request and the wait for the host to come back lock the
+      // dialog exactly like an in-flight delete: Escape must not dismiss the
+      // only surface that can report what happened.
+      const active = restartPhase === 'waiting' || restartPhase === 'sending'
+      const locked = busy === true || active
+      useDialogKeyboard(card, first, onCancel, locked)
       const ready = phase === 'ready'
       const done = phase === 'done'
       const partial = phase === 'partial'
-      // Both are terminal: the dialog shows an outcome and only offers Close.
+      // Both are terminal: the dialog shows an outcome and offers Close, plus
+      // a restart when the delete left a resident Session behind.
       const settled = done || partial
       // Always read the primary target. Taking it only when the list had exactly
       // one entry hid the paths, the workspace and the subagent count as soon as a
@@ -364,7 +471,7 @@ window.__ModuleLoader__.load({
 
       return h('div', {
         className: 'sp-root', role: 'presentation',
-        onMouseDown: (event) => { if (event.target === event.currentTarget && !busy) onCancel() },
+        onMouseDown: (event) => { if (event.target === event.currentTarget && !locked) onCancel() },
       }, h('div', {
         className: 'sp-card', role: 'dialog', 'aria-modal': 'true',
         'aria-label': phase === 'blocked' ? t('failed') : done ? t('deleted') : t('title'),
@@ -397,18 +504,38 @@ window.__ModuleLoader__.load({
         ? h('p', { className: 'sp-note' }, error)
         : h('p', { className: 'sp-error', role: 'alert' }, error),
 
+      // Only a delete that left a resident copy needs a restart. The Host can
+      // refuse it (Desktop, a container, no graceful-exit seam, an unidentified
+      // systemd unit); then the reason is the message, not a button that would
+      // fail after being pressed.
+      resident && restart !== null
+        ? h('div', { className: 'sp-restart' },
+          restart.available === true
+            ? h('p', { className: 'sp-note' }, active
+              ? t('restartingNote')
+              : restart.running > 0
+                ? t('restartInterrupts', { count: restart.running })
+                : t('restartAfter'))
+            : h('p', { className: 'sp-note' }, describeRestartReason(t, restart)))
+        : null,
+      restartError === null ? null : h('p', { className: 'sp-error', role: 'alert' }, restartError),
+
       h('div', { className: 'sp-actions' },
         // Cancel holds the initial focus in every phase, so a reflexive Enter
         // cancels rather than deletes. `first` is what the dialog focuses on mount.
         h('button', {
-          type: 'button', className: 'sp-btn', onClick: onCancel, disabled: busy,
+          type: 'button', className: 'sp-btn', onClick: onCancel, disabled: locked,
           ref: first, autoFocus: true,
         }, ready ? t('cancel') : t('close')),
         ready
           ? h('button', {
             type: 'button', className: 'sp-btn danger', disabled: busy, onClick: onConfirm,
           }, busy ? t('busy') : t('confirm'))
-          : null)))
+          : resident && restart !== null && restart.available === true
+            ? h('button', {
+              type: 'button', className: 'sp-btn', disabled: locked, onClick: onRestart,
+            }, active ? t('restarting') : t('restart'))
+            : null)))
     }
 
     /**
@@ -463,6 +590,10 @@ window.__ModuleLoader__.load({
         const [phase, setPhase] = React.useState('checking')
         const [busy, setBusy] = React.useState(false)
         const [failure, setFailure] = React.useState(null)
+        const [residentLeft, setResidentLeft] = React.useState(false)
+        const [restartInfo, setRestartInfo] = React.useState(null)
+        const [restartPhase, setRestartPhase] = React.useState('idle')
+        const [restartError, setRestartError] = React.useState(null)
 
         React.useEffect(() => {
           push = setRequest
@@ -472,6 +603,7 @@ window.__ModuleLoader__.load({
         /** Drop the request and everything that belonged to it. */
         const close = React.useCallback(() => {
           setRequest(null); setPlan(null); setPhase('checking'); setBusy(false); setFailure(null)
+          setResidentLeft(false); setRestartInfo(null); setRestartPhase('idle'); setRestartError(null)
         }, [])
 
         React.useEffect(() => {
@@ -507,6 +639,41 @@ window.__ModuleLoader__.load({
         const t = getText()
         if (request === null) return null
 
+        /**
+         * Poll until the replacement host answers with a different boot id.
+         * The old host may answer while it is still shutting down, so "the port
+         * answers" alone would reload the page into a host that is about to die.
+         * @param tNow - the translate function captured by the click.
+         * @param previousBoot - the boot id of the host that accepted the restart.
+         * @param info - the restart status, for the timeout hint.
+         */
+        async function waitForBoot(tNow, previousBoot, info) {
+          const deadline = Date.now() + 180_000
+          while (Date.now() < deadline) {
+            await delay(700)
+            try {
+              const ping = await call('/ping')
+              if (typeof previousBoot === 'string' && typeof ping?.boot === 'string' && ping.boot !== previousBoot) {
+                reloadPage()
+                return
+              }
+            } catch (error) {
+              // The host is expected to be unreachable while it restarts. A 401
+              // is different: some host is answering but will not accept this
+              // page's cookie (a new process with a different login secret, or
+              // an expired sign-in). Reloading is the only way forward.
+              if (error?.status === 401) {
+                reloadPage()
+                return
+              }
+            }
+          }
+          setRestartPhase('idle')
+          const hint = typeof info?.logFile === 'string' ? info.logFile
+            : typeof info?.command === 'string' ? info.command : null
+          setRestartError(hint === null ? tNow('restartTimeout') : tNow('restartTimeoutHint', { hint }))
+        }
+
         return h(ConfirmDialog, {
           t,
           phase,
@@ -514,7 +681,30 @@ window.__ModuleLoader__.load({
           plan: plan ?? { targets: [], descendants: [], workspaces: [] },
           busy,
           error: phase === 'blocked' && failure === null ? t('live') : failure,
+          resident: residentLeft,
+          restart: restartInfo,
+          restartPhase,
+          restartError,
           onCancel: close,
+          onRestart: async () => {
+            const tNow = getText()
+            setRestartError(null)
+            setRestartPhase('sending')
+            let accepted
+            try {
+              accepted = await call('/restart', {
+                method: 'POST',
+                headers: { 'x-session-complete-delete': '1' },
+              })
+            } catch (error) {
+              setRestartPhase('idle')
+              setRestartError(describeRestartFailure(tNow, error))
+              return
+            }
+            setRestartPhase('waiting')
+            const previousBoot = typeof accepted?.boot === 'string' ? accepted.boot : restartInfo?.boot
+            await waitForBoot(tNow, previousBoot, restartInfo)
+          },
           onConfirm: async () => {
             setBusy(true)
             setFailure(null)
@@ -559,6 +749,16 @@ window.__ModuleLoader__.load({
               setBusy(false)
               setPhase('done')
               setFailure(t('resident'))
+              setResidentLeft(true)
+              // Ask whether this host can restart at all. The delete already
+              // succeeded; a failed question leaves the result on screen with
+              // its reason, not a button that would fail when pressed.
+              try {
+                const info = await call('/restart')
+                setRestartInfo(info !== null && typeof info === 'object' ? info : null)
+              } catch (restartFailure) {
+                setRestartError(describeRestartFailure(getText(), restartFailure))
+              }
               return
             }
             close()

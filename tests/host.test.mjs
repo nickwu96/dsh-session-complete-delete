@@ -39,10 +39,16 @@ const removedDirectories = []
 const kept = new Set(['unrelated'])
 const emitted = []
 const warnings = []
+// The restart tests must not actually stop this process.
+const exitCalls = []
 
 const runningIds = new Set()
 const heldWrites = new Set()
 const service = {
+  // A launcher always provides these before the tree mounts; the restart route
+  // reads them to decide whether a graceful restart is possible at all.
+  appExit(code) { exitCalls.push(code) },
+  profileContext: { name: 'web', home: root },
   sessions: { get: () => undefined },
   // Subagent run-state lookups; only ids in runningIds report an active turn.
   agents: { get(id) { return runningIds.has(id) ? { status: 'running' } : undefined } },
@@ -378,6 +384,85 @@ const solo = await request('POST', '/session-complete-delete/purge', {
 })
 if (solo.status !== 200) throw new Error(`solo purge failed: ${JSON.stringify(solo.payload)}`)
 
+// 10. The restart status and the boot id the page polls for. A failed test
+// environment may legitimately report "not available"; the contract checked
+// here is the shape and the stable boot id, not which host shape CI runs on.
+{
+  const status = await request('GET', '/session-complete-delete/restart')
+  if (status.status !== 200) throw new Error(`restart status answered ${status.status}`)
+  const info = status.payload.value
+  if (typeof info.available !== 'boolean') throw new Error('restart status has no boolean available')
+  if (typeof info.mode !== 'string') throw new Error('restart status has no mode')
+  if (typeof info.boot !== 'string' || info.boot.length === 0) throw new Error('restart status has no boot id')
+  if (typeof info.running !== 'number') throw new Error('restart status has no running count')
+  if (!['desktop', 'container', 'systemd', 'self'].includes(info.mode)) {
+    throw new Error(`unexpected restart mode ${info.mode}`)
+  }
+  const ping = await request('GET', '/session-complete-delete/ping')
+  if (ping.status !== 200 || ping.payload.value.boot !== info.boot) {
+    throw new Error('the ping endpoint does not report this host boot id')
+  }
+}
+
+// 11. A restart request without its CSRF header or without a same-origin
+// browser shape is refused, and no exit is requested.
+{
+  const before = exitCalls.length
+  const browser = { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080' }
+  const noHeader = await request('POST', '/session-complete-delete/restart', { headers: { ...browser } })
+  if (noHeader.status !== 403 || noHeader.payload.code !== 'restart-forbidden') {
+    throw new Error(`a restart without the header answered ${noHeader.status}/${noHeader.payload.code}`)
+  }
+  const noOrigin = await request('POST', '/session-complete-delete/restart', {
+    headers: { 'x-session-complete-delete': '1', host: '127.0.0.1:3080' },
+  })
+  if (noOrigin.status !== 403 || noOrigin.payload.code !== 'restart-forbidden') {
+    throw new Error(`a restart without an origin answered ${noOrigin.status}/${noOrigin.payload.code}`)
+  }
+  // A request carrying a forwarding header reached us through a proxy, not
+  // from the local page the button lives on.
+  const proxied = await request('POST', '/session-complete-delete/restart', {
+    headers: { ...browser, 'x-session-complete-delete': '1', 'x-forwarded-for': '203.0.113.9' },
+  })
+  if (proxied.status !== 403 || proxied.payload.code !== 'restart-forbidden') {
+    throw new Error(`a proxied restart answered ${proxied.status}/${proxied.payload.code}`)
+  }
+  const remote = await request('POST', '/session-complete-delete/restart', {
+    headers: { ...browser, 'x-session-complete-delete': '1' }, remoteAddress: '192.168.1.20',
+  })
+  if (remote.status !== 403 || remote.payload.code !== 'remote-forbidden') {
+    throw new Error(`a remote restart answered ${remote.status}/${remote.payload.code}`)
+  }
+  if (exitCalls.length !== before) throw new Error('a refused restart requested an exit')
+}
+
+// 12. Desktop is routed away from the plugin's restart: the status says so and
+// a POST is refused with that reason instead of spawning a replacement host.
+{
+  service.profileContext = { name: 'desktop', home: root }
+  const status = await request('GET', '/session-complete-delete/restart')
+  if (status.payload.value.available !== false || status.payload.value.mode !== 'desktop'
+    || status.payload.value.reason !== 'desktop') {
+    throw new Error(`desktop restart status is wrong: ${JSON.stringify(status.payload.value)}`)
+  }
+  const before = exitCalls.length
+  const refused = await request('POST', '/session-complete-delete/restart', {
+    headers: {
+      'x-session-complete-delete': '1',
+      host: '127.0.0.1:3080',
+      origin: 'http://127.0.0.1:3080',
+    },
+  })
+  if (refused.status !== 409 || refused.payload.code !== 'restart-unavailable'
+    || refused.payload.reason !== 'desktop') {
+    throw new Error(`desktop restart was not refused with its reason: ${JSON.stringify(refused.payload)}`)
+  }
+  if (exitCalls.length !== before) throw new Error('a desktop restart requested an exit')
+  service.profileContext = { name: 'web', home: root }
+}
+
+if (exitCalls.length !== 0) throw new Error(`a restart test requested an exit: ${JSON.stringify(exitCalls)}`)
+
 fs.rmSync(root, { recursive: true, force: true })
 
 console.log('PASS: apply() registers one prefix route and declares its injected services')
@@ -392,4 +477,7 @@ console.log('PASS: a traversal-shaped id is rejected before touching the filesys
 console.log('PASS: the purge removes the whole cascade and leaves unrelated sessions alone')
 console.log('PASS: every removed Session gets an api-session/removed notice')
 console.log('PASS: absent, unknown-endpoint and live-Session cases answer stable codes')
+console.log('PASS: restart status and ping share this host boot id')
+console.log('PASS: restart requires its header, a same-origin browser shape and a local peer')
+console.log('PASS: Desktop is reported as unable to restart, never spawned')
 console.log('warnings:', warnings.length === 0 ? 'none' : warnings.join(' | '))
