@@ -95,7 +95,7 @@ dsh plugin --profile web add github:nickwu96/dsh-session-complete-delete
 | 环境 | 已验证 |
 |---|---|
 | Linux · Alibaba Cloud Linux 4 · DSH 0.2.2-rc.5 与 0.3.0-rc.1 · Node 24 | 安装、菜单项位置、确认框内容、`describe` 与 `diagnose` 返回；0.3.0 下未认证请求返回 401（本页截图取自 0.3.0-rc.1） |
-| Linux · 重启路径 | 用本机 DSH 进程的真实 cgroup 核对出 `systemd` 路径（`dsh-web.service`）；重启助手用真实临时端口验证了「等旧端口释放 → 拉起 → 连续可用 8 秒」全过程；整条按钮链路需重启加载新 Host 半后点一次 |
+| Linux · 重启路径 | 用本机 DSH 进程的真实 cgroup 核对出 `systemd` 路径（`dsh-web.service`）；重启助手用真实临时端口验证了「等旧端口释放 → 拉起 → 连续可用 8 秒」全过程；2026-12-17 删除后点「立即重启」的整条链路在本机 systemd 上验证通过（服务被重启，新进程 boot id 改变） |
 | Windows · DSH 1.0 | 1.0.0 的菜单、确认框、级联删除与磁盘核对 |
 | 回归测试 · Node 24 | `npm test` 38 项：`tests/client.test.mjs` 16 项、`tests/host.test.mjs` 15 项、`tests/restart.test.mjs` 7 项，覆盖级联删除、路径守卫、写租约、来源校验、重启规划与界面分流 |
 
@@ -232,7 +232,7 @@ Plain source, zero dependencies, no build step; requires DSH **0.2.3+** (the `au
 | Environment | Verified |
 |---|---|
 | Linux · Alibaba Cloud Linux 4 · DSH 0.2.2-rc.5 and 0.3.0-rc.1 · Node 24 | Install, menu position, dialog contents, `describe` and `diagnose`; an unauthenticated request answers 401 on 0.3.0 (screenshots above are from 0.3.0-rc.1) |
-| Linux · restart path | The systemd route was checked against this host's real cgroup (`dsh-web.service`); the restart helper was smoke-tested on a real temporary port for waiting for release, spawning and the 8-second healthy window; the complete button path needs one click after restarting DSH to load the new Host half |
+| Linux · restart path | The systemd route was checked against this host's real cgroup (`dsh-web.service`); the restart helper was smoke-tested on a real temporary port for waiting for release, spawning and the 8-second healthy window; the complete delete → **Restart now** path passed on this host's systemd on 2026-12-17 (the service restarted and came back with a new boot id) |
 | Windows · DSH 1.0 | 1.0.0 menu, dialog, cascading delete and on-disk verification |
 | Regression tests · Node 24 | 38 checks via `npm test` — 16 in `tests/client.test.mjs`, 15 in `tests/host.test.mjs`, 7 in `tests/restart.test.mjs` — covering cascading delete, path guards, write leases, origin checks, restart planning and dialog routing |
 

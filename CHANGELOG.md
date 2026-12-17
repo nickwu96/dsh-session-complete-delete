@@ -26,7 +26,7 @@
 
 ### 说明
 
-- 整条按钮链路需要重启 DSH 装载新的 Host 半后，在界面上点一次验证（本次没有替你重启，以免中断当前会话）。
+- 整条按钮链路已在 Linux 本机 systemd 服务上验证：删除后点「立即重启」，`systemctl --user restart dsh-web.service` 生效，页面恢复（2026-12-17）。
 - 托管识别仅覆盖「systemd 标记 + 父进程是 systemd」；包装器启动的 unit、launchd、pm2 不会被自动识别，可能与它们自己的自动重启竞争，README 已说明。
 
 ## 1.3.0 — 2026-12-14
